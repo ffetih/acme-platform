@@ -1,0 +1,57 @@
+= Kafka for the Acme apps
+:toc:
+:icons: font
+
+== Two listeners, one broker
+
+A Kafka client first asks the broker "where are you?", and then connects to the address in the
+answer (the *advertised listener*). So the broker needs one address per network it is reached from:
+
+[source]
+----
+ your machine (IDE, ./mvnw, CLI)      localhost:9092  ── HOST listener ──┐
+                                                                         ├─ kafka (one broker)
+ containers on the "acme" network     kafka:19092     ── DOCKER listener ┘
+----
+
+A container that asked `localhost:9092` would be told "connect to localhost:9092" and reach
+itself. That's the most common Kafka-in-Docker mistake, and the reason for the second listener.
+
+== Who owns what
+
+* *The platform* owns the broker and the network.
+* *A service* owns the topics it publishes to, and creates them at startup with a `NewTopic` bean:
+** acme-ecommerce: `ecommerce.orders` (3 partitions, key = order id)
+** shipment-service: `shipment-service.dlt` (its dead letters)
+* *A consumer* owns its consumer group (`shipment-service`) and with it its offsets.
+
+== Useful commands
+
+All from this directory.
+
+[source,bash]
+----
+# topics, and one in detail
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
+  --describe --topic ecommerce.orders
+
+# watch a topic: partition, headers, key, value
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:9092 --topic ecommerce.orders --from-beginning \
+  --formatter-property print.partition=true --formatter-property print.key=true \
+  --formatter-property print.headers=true
+
+# consumer groups: how far each group has read, and its lag
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --list
+docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 \
+  --describe --group shipment-service
+----
+
+Or open Kafbat UI (`docker compose --profile ui up -d`, then http://localhost:8089): topics,
+messages with their headers, consumer groups and lag, in the browser.
+
+== Later: Kubernetes
+
+On k3d this repository becomes the platform's GitOps source: Kafka through the Strimzi operator,
+installed by Argo CD next to the apps, the same way identity-provider is delivered.
