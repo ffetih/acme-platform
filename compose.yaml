@@ -1,0 +1,61 @@
+# Shared infrastructure for every Acme app: one Kafka broker and, on demand, a web UI for it.
+# The apps keep their own databases in their own compose projects; they join the network "acme"
+# to reach the broker.
+#
+#   docker compose up -d                    Kafka
+#   docker compose --profile ui up -d       Kafka and Kafbat UI on http://localhost:8089
+name: acme-platform
+
+services:
+  # One node that is both controller and broker (KRaft, no ZooKeeper). Two listeners:
+  #   localhost:9092  for apps run on your machine (IDE, ./mvnw) and the CLI tools
+  #   kafka:19092     for containers on the "acme" network (the apps' compose "app" profiles)
+  kafka:
+    image: apache/kafka:4.4.0
+    hostname: kafka
+    environment:
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_LISTENERS: HOST://:9092,DOCKER://:19092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:${KAFKA_PORT:-9092},DOCKER://kafka:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: HOST:PLAINTEXT,DOCKER:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: DOCKER
+      # One broker, so every internal topic has one replica.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # The platform owns the broker, not the topics: each service creates the topics it owns
+      # (NewTopic beans), so the first producer can't create one by accident with a typo.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    ports:
+      - "${KAFKA_PORT:-9092}:9092"
+    # No volume: topics and offsets live as long as the container. `docker compose stop`/`start`
+    # keeps them, `docker compose down` throws them away; the services recreate their topics at
+    # startup.
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+
+  kafka-ui:
+    profiles: [ui]
+    image: ghcr.io/kafbat/kafka-ui:v1.4.2
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: acme
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:19092
+    ports:
+      - "${KAFKA_UI_PORT:-8089}:8080"
+
+networks:
+  # A fixed name, so the apps can join it as an external network called "acme".
+  default:
+    name: acme
